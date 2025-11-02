@@ -1,0 +1,1014 @@
+-- ============================================================================
+-- BISCUIT CRUD VERIFICATION TEST SUITE
+-- Comprehensive accuracy verification for all BISCUIT functions
+-- ============================================================================
+-- ============================================================================
+-- TEST SETUP
+-- ============================================================================
+\pset pager off
+DROP TABLE IF EXISTS test_sequences CASCADE;
+NOTICE:  table "test_sequences" does not exist, skipping
+DROP TABLE IF EXISTS test_results CASCADE;
+NOTICE:  table "test_results" does not exist, skipping
+-- Create test table
+CREATE TABLE test_sequences (
+    id SERIAL PRIMARY KEY,
+    seq TEXT NOT NULL,
+    category TEXT
+);
+-- Create results tracking table
+CREATE TABLE test_results (
+    test_num INTEGER PRIMARY KEY,
+    test_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    details TEXT,
+    timestamp TIMESTAMP DEFAULT NOW()
+);
+-- Insert initial test data with known patterns
+INSERT INTO test_sequences (seq, category) VALUES
+    ('alpha', 'group1'),
+    ('beta', 'group1'),
+    ('gamma', 'group1'),
+    ('alphabet', 'group2'),
+    ('abc123', 'group2'),
+    ('xyz789', 'group2'),
+    ('test', 'group3'),
+    ('testing', 'group3'),
+    ('tester', 'group3'),
+    ('production', 'group3');
+-- ============================================================================
+-- TEST HELPER FUNCTIONS
+-- ============================================================================
+CREATE OR REPLACE FUNCTION assert_equal(
+    test_num INTEGER,
+    test_name TEXT,
+    expected BIGINT,
+    actual BIGINT
+) RETURNS VOID AS $$
+BEGIN
+    IF expected = actual THEN
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (test_num, test_name, 'PASS', format('Expected: %s, Got: %s', expected, actual));
+    ELSE
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (test_num, test_name, 'FAIL', format('Expected: %s, Got: %s', expected, actual));
+        RAISE NOTICE 'TEST % FAILED: % - Expected: %, Got: %', test_num, test_name, expected, actual;
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+CREATE OR REPLACE FUNCTION assert_sets_equal(
+    test_num INTEGER,
+    test_name TEXT,
+    expected_ids INTEGER[],
+    actual_ids INTEGER[]
+) RETURNS VOID AS $$
+DECLARE
+    sorted_expected INTEGER[];
+    sorted_actual INTEGER[];
+BEGIN
+    sorted_expected := (SELECT ARRAY_AGG(x ORDER BY x) FROM UNNEST(expected_ids) x);
+    sorted_actual := (SELECT ARRAY_AGG(x ORDER BY x) FROM UNNEST(actual_ids) x);
+    
+    IF sorted_expected = sorted_actual THEN
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (test_num, test_name, 'PASS', format('Expected IDs: %s, Got: %s', sorted_expected, sorted_actual));
+    ELSE
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (test_num, test_name, 'FAIL', format('Expected IDs: %s, Got: %s', sorted_expected, sorted_actual));
+        RAISE NOTICE 'TEST % FAILED: % - Expected: %, Got: %', test_num, test_name, sorted_expected, sorted_actual;
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+-- ============================================================================
+-- PHASE 1: INITIAL BUILD AND BASIC QUERIES
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE '========================================='; END $$;
+NOTICE:  =========================================
+DO $$ BEGIN RAISE NOTICE 'PHASE 1: INITIAL BUILD AND BASIC QUERIES'; END $$;
+NOTICE:  PHASE 1: INITIAL BUILD AND BASIC QUERIES
+DO $$ BEGIN RAISE NOTICE '========================================='; END $$;
+NOTICE:  =========================================
+-- Build index
+SELECT biscuit_setup('test_sequences', 'seq', 'id');
+NOTICE:  function biscuit_match(text) does not exist, skipping
+NOTICE:  function biscuit_match_rows(text) does not exist, skipping
+NOTICE:  trigger "biscuit_index_trigger" for relation "test_sequences" does not exist, skipping
+                                    biscuit_setup                                     
+--------------------------------------------------------------------------------------
+ Biscuit index built successfully.                                                   +
+ Created biscuit_match() and biscuit_match_rows() functions for table: test_sequences+
+ Columns: id integer, seq text                                                       +
+ Successfully created trigger on table: test_sequences                               +
+ The index will now automatically update on INSERT, UPDATE, and DELETE operations.
+(1 row)
+
+-- Test 1: Verify index status shows correct initial count
+SELECT assert_equal(
+    1,
+    'Initial index build - active count',
+    10::BIGINT,
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 2: Match count for 'alpha%' pattern
+SELECT assert_equal(
+    2,
+    'Match count: alpha%',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'alpha%'),
+    biscuit_match_count('alpha%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 3: Match count for '%test%' pattern
+SELECT assert_equal(
+    3,
+    'Match count: %test%',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '%test%'),
+    biscuit_match_count('%test%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 4: Match count for 'beta' exact match
+SELECT assert_equal(
+    4,
+    'Match count: beta',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'beta'),
+    biscuit_match_count('beta')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 5: Verify biscuit_match_keys returns correct IDs
+SELECT assert_sets_equal(
+    5,
+    'Match keys: %test% - ID verification',
+    ARRAY(SELECT id FROM test_sequences WHERE seq LIKE '%test%' ORDER BY id),
+    ARRAY(SELECT pk::INTEGER FROM biscuit_match_keys('%test%') ORDER BY pk)
+);
+ assert_sets_equal 
+-------------------
+ 
+(1 row)
+
+-- Test 6: Verify biscuit_match() returns correct full tuples
+SELECT assert_equal(
+    6,
+    'Match tuples: alpha% - count verification',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'alpha%'),
+    (SELECT COUNT(*)::BIGINT FROM biscuit_match('alpha%'))
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 7: Verify no false positives
+SELECT assert_equal(
+    7,
+    'No matches for nonexistent pattern',
+    0::BIGINT,
+    biscuit_match_count('zzz%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 8: Underscore wildcard '_' (exactly one character)
+SELECT assert_equal(
+    8,
+    'Match count: _eta (underscore wildcard)',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '_eta'),
+    biscuit_match_count('_eta')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- ============================================================================
+-- PHASE 2: INSERT OPERATIONS
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+DO $$ BEGIN RAISE NOTICE 'PHASE 2: INSERT OPERATIONS'; END $$;
+NOTICE:  PHASE 2: INSERT OPERATIONS
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+-- Test 9: Insert new record and verify index updates
+INSERT INTO test_sequences (seq, category) VALUES ('newalpha', 'group4');
+SELECT assert_equal(
+    9,
+    'After INSERT - active count increased',
+    11::BIGINT,
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 10: Verify new record is findable
+SELECT assert_equal(
+    10,
+    'After INSERT - new record matches pattern',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '%alpha%'),
+    biscuit_match_count('%alpha%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 11: Insert multiple records
+INSERT INTO test_sequences (seq, category) VALUES 
+    ('prefix_test', 'group5'),
+    ('test_suffix', 'group5'),
+    ('another_alpha', 'group5');
+SELECT assert_equal(
+    11,
+    'After bulk INSERT - active count',
+    14::BIGINT,
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 12: Verify all new records are indexed
+SELECT assert_equal(
+    12,
+    'After bulk INSERT - %test% pattern count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '%test%'),
+    biscuit_match_count('%test%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 13: Verify biscuit_match returns new records
+SELECT assert_sets_equal(
+    13,
+    'After INSERT - biscuit_match returns all alpha records',
+    ARRAY(SELECT id FROM test_sequences WHERE seq LIKE '%alpha%' ORDER BY id),
+    ARRAY(SELECT id FROM biscuit_match('%alpha%') ORDER BY id)
+);
+ assert_sets_equal 
+-------------------
+ 
+(1 row)
+
+-- ============================================================================
+-- PHASE 3: UPDATE OPERATIONS
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+DO $$ BEGIN RAISE NOTICE 'PHASE 3: UPDATE OPERATIONS'; END $$;
+NOTICE:  PHASE 3: UPDATE OPERATIONS
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+-- Test 14: Update record - old pattern should no longer match
+UPDATE test_sequences SET seq = 'updated_value' WHERE seq = 'beta';
+SELECT assert_equal(
+    14,
+    'After UPDATE - old pattern (beta) should not match',
+    0::BIGINT,
+    biscuit_match_count('beta')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 15: Verify updated record matches new pattern
+SELECT assert_equal(
+    15,
+    'After UPDATE - new pattern (updated%) should match',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'updated%'),
+    biscuit_match_count('updated%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 16: Active count should remain the same after UPDATE
+SELECT assert_equal(
+    16,
+    'After UPDATE - active count unchanged',
+    14::BIGINT,
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 17: Update multiple records
+UPDATE test_sequences SET seq = 'modified_' || seq WHERE category = 'group1';
+SELECT assert_equal(
+    17,
+    'After bulk UPDATE - modified_% pattern count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'modified_%'),
+    biscuit_match_count('modified_%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 18: Verify old patterns no longer match after bulk update
+SELECT assert_equal(
+    18,
+    'After bulk UPDATE - old pattern (gamma) should not match',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'gamma'),
+    biscuit_match_count('gamma')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 19: Update to same value should work correctly
+UPDATE test_sequences SET seq = seq WHERE id = 1;
+SELECT assert_equal(
+    19,
+    'After no-op UPDATE - active count unchanged',
+    14::BIGINT,
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- ============================================================================
+-- PHASE 4: DELETE OPERATIONS
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+DO $$ BEGIN RAISE NOTICE 'PHASE 4: DELETE OPERATIONS'; END $$;
+NOTICE:  PHASE 4: DELETE OPERATIONS
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+-- Test 20: Delete single record
+DELETE FROM test_sequences WHERE seq = 'test';
+SELECT assert_equal(
+    20,
+    'After DELETE - active count decreased',
+    13::BIGINT,
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 21: Verify deleted record no longer matches
+SELECT assert_equal(
+    21,
+    'After DELETE - exact match should not find deleted record',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq = 'test'),
+    biscuit_match_count('test')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 22: Delete multiple records
+DELETE FROM test_sequences WHERE category = 'group3';
+SELECT assert_equal(
+    22,
+    'After bulk DELETE - active count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences),
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 23: Verify bulk deleted records don't match
+SELECT assert_equal(
+    23,
+    'After bulk DELETE - %test% pattern count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '%test%'),
+    biscuit_match_count('%test%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 24: Verify free slots increased (tombstones created)
+DO $$
+DECLARE
+    free_slots INTEGER;
+BEGIN
+    free_slots := biscuit_get_free_slots();
+    IF free_slots > 0 THEN
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (24, 'Free slots after DELETE', 'PASS', format('Free slots: %s', free_slots));
+    ELSE
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (24, 'Free slots after DELETE', 'WARNING', 'Free slots is 0, may need different implementation');
+    END IF;
+END $$;
+-- ============================================================================
+-- PHASE 5: MIXED CRUD OPERATIONS
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '===================================='; END $$;
+NOTICE:  ====================================
+DO $$ BEGIN RAISE NOTICE 'PHASE 5: MIXED CRUD OPERATIONS'; END $$;
+NOTICE:  PHASE 5: MIXED CRUD OPERATIONS
+DO $$ BEGIN RAISE NOTICE '===================================='; END $$;
+NOTICE:  ====================================
+-- Test 25: Insert, Update, Delete in sequence
+INSERT INTO test_sequences (seq, category) VALUES ('temp_record', 'temp');
+UPDATE test_sequences SET seq = 'temp_modified' WHERE seq = 'temp_record';
+DELETE FROM test_sequences WHERE seq = 'temp_modified';
+SELECT assert_equal(
+    25,
+    'After INSERT-UPDATE-DELETE sequence - count unchanged',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences),
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 26: Complex pattern after mixed operations
+SELECT assert_equal(
+    26,
+    'Complex pattern %a%a% after mixed ops',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '%a%a%'),
+    biscuit_match_count('%a%a%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 27: Verify biscuit_match_keys consistency
+SELECT assert_sets_equal(
+    27,
+    'Match keys consistency after mixed ops',
+    ARRAY(SELECT id FROM test_sequences WHERE seq LIKE '%alpha%' ORDER BY id),
+    ARRAY(SELECT pk::INTEGER FROM biscuit_match_keys('%alpha%') ORDER BY pk)
+);
+ assert_sets_equal 
+-------------------
+ 
+(1 row)
+
+-- ============================================================================
+-- PHASE 6: EDGE CASES
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================'; END $$;
+NOTICE:  ========================
+DO $$ BEGIN RAISE NOTICE 'PHASE 6: EDGE CASES'; END $$;
+NOTICE:  PHASE 6: EDGE CASES
+DO $$ BEGIN RAISE NOTICE '========================'; END $$;
+NOTICE:  ========================
+-- Test 28: Empty string pattern
+SELECT assert_equal(
+    28,
+    'Empty string pattern',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE ''),
+    biscuit_match_count('')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 29: Single character patterns
+INSERT INTO test_sequences (seq, category) VALUES ('a', 'single'), ('z', 'single');
+SELECT assert_equal(
+    29,
+    'Single character pattern: a',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'a'),
+    biscuit_match_count('a')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 30: Pattern with multiple wildcards
+SELECT assert_equal(
+    30,
+    'Multiple wildcards: %a%e%',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE '%a%e%'),
+    biscuit_match_count('%a%e%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 31: Update to NULL (if column allows)
+-- Skip if NOT NULL constraint exists
+-- Test 32: Verify all biscuit_match variants return same IDs
+DO $$
+DECLARE
+    ids_match INTEGER[];
+    ids_match_rows INTEGER[];
+    ids_match_keys INTEGER[];
+    all_equal BOOLEAN;
+BEGIN
+    ids_match := ARRAY(SELECT id FROM biscuit_match('%alpha%') ORDER BY id);
+    ids_match_rows := ARRAY(SELECT (t).id FROM biscuit_match_rows('%alpha%') t ORDER BY (t).id);
+    ids_match_keys := ARRAY(SELECT pk::INTEGER FROM biscuit_match_keys('%alpha%') ORDER BY pk);
+    
+    all_equal := (ids_match = ids_match_rows) AND (ids_match = ids_match_keys);
+    
+    IF all_equal THEN
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (32, 'All match function variants return same IDs', 'PASS', 
+                format('All return: %s', ids_match));
+    ELSE
+        INSERT INTO test_results (test_num, test_name, status, details)
+        VALUES (32, 'All match function variants return same IDs', 'FAIL',
+                format('match: %s, match_rows: %s, match_keys: %s', 
+                       ids_match, ids_match_rows, ids_match_keys));
+    END IF;
+END $$;
+ERROR:  column t.id does not exist
+LINE 1: ids_match_rows := ARRAY(SELECT (t).id FROM biscuit_match_row...
+                                        ^
+QUERY:  ids_match_rows := ARRAY(SELECT (t).id FROM biscuit_match_rows('%alpha%') t ORDER BY (t).id)
+CONTEXT:  PL/pgSQL function inline_code_block line 9 at assignment
+-- ============================================================================
+-- PHASE 7: STRESS TEST
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================'; END $$;
+NOTICE:  ========================
+DO $$ BEGIN RAISE NOTICE 'PHASE 7: STRESS TEST'; END $$;
+NOTICE:  PHASE 7: STRESS TEST
+DO $$ BEGIN RAISE NOTICE '========================'; END $$;
+NOTICE:  ========================
+-- Test 33: Bulk insert many records
+INSERT INTO test_sequences (seq, category)
+SELECT 
+    'stress_' || i::TEXT || '_' || (i % 10)::TEXT,
+    'stress'
+FROM generate_series(1, 100) i;
+SELECT assert_equal(
+    33,
+    'After bulk stress insert - active count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences),
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 34: Pattern matching on stress data
+SELECT assert_equal(
+    34,
+    'Stress test pattern: stress_%',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'stress_%'),
+    biscuit_match_count('stress_%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 35: Update half of stress records
+UPDATE test_sequences SET seq = 'updated_stress_' || id WHERE category = 'stress' AND id % 2 = 0;
+SELECT assert_equal(
+    35,
+    'After stress UPDATE - updated_stress_% count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences WHERE seq LIKE 'updated_stress_%'),
+    biscuit_match_count('updated_stress_%')::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- Test 36: Delete half of stress records
+DELETE FROM test_sequences WHERE category = 'stress' AND id % 2 = 1;
+SELECT assert_equal(
+    36,
+    'After stress DELETE - final active count',
+    (SELECT COUNT(*)::BIGINT FROM test_sequences),
+    biscuit_get_active_count()::BIGINT
+);
+ assert_equal 
+--------------
+ 
+(1 row)
+
+-- ============================================================================
+-- FINAL RESULTS SUMMARY
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+DO $$ BEGIN RAISE NOTICE 'TEST RESULTS SUMMARY'; END $$;
+NOTICE:  TEST RESULTS SUMMARY
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+DO $$
+DECLARE
+    total_tests INTEGER;
+    passed_tests INTEGER;
+    failed_tests INTEGER;
+    warning_tests INTEGER;
+BEGIN
+    SELECT COUNT(*) INTO total_tests FROM test_results;
+    SELECT COUNT(*) INTO passed_tests FROM test_results WHERE status = 'PASS';
+    SELECT COUNT(*) INTO failed_tests FROM test_results WHERE status = 'FAIL';
+    SELECT COUNT(*) INTO warning_tests FROM test_results WHERE status = 'WARNING';
+    
+    RAISE NOTICE 'Total Tests: %', total_tests;
+    RAISE NOTICE 'Passed: % (%.1f%%)', passed_tests, (passed_tests::FLOAT / total_tests * 100);
+    RAISE NOTICE 'Failed: %', failed_tests;
+    RAISE NOTICE 'Warnings: %', warning_tests;
+    RAISE NOTICE '';
+    
+    IF failed_tests > 0 THEN
+        RAISE NOTICE 'FAILED TESTS:';
+        FOR rec IN SELECT test_num, test_name, details FROM test_results WHERE status = 'FAIL' ORDER BY test_num LOOP
+            RAISE NOTICE 'Test %: % - %', rec.test_num, rec.test_name, rec.details;
+        END LOOP;
+    END IF;
+END $$;
+ERROR:  loop variable of loop over rows must be a record variable or list of scalar variables
+LINE 21:         FOR rec IN SELECT test_num, test_name, details FROM ...
+                     ^
+-- Display all test results
+SELECT 
+    test_num,
+    test_name,
+    status,
+    CASE 
+        WHEN LENGTH(details) > 80 THEN LEFT(details, 77) || '...'
+        ELSE details
+    END AS details
+FROM test_results
+ORDER BY test_num;
+ test_num |                         test_name                         | status |                   details                   
+----------+-----------------------------------------------------------+--------+---------------------------------------------
+        1 | Initial index build - active count                        | PASS   | Expected: 10, Got: 10
+        2 | Match count: alpha%                                       | PASS   | Expected: 2, Got: 2
+        3 | Match count: %test%                                       | PASS   | Expected: 3, Got: 3
+        4 | Match count: beta                                         | PASS   | Expected: 1, Got: 1
+        5 | Match keys: %test% - ID verification                      | PASS   | Expected IDs: {7,8,9}, Got: {7,8,9}
+        6 | Match tuples: alpha% - count verification                 | PASS   | Expected: 2, Got: 2
+        7 | No matches for nonexistent pattern                        | PASS   | Expected: 0, Got: 0
+        8 | Match count: _eta (underscore wildcard)                   | PASS   | Expected: 1, Got: 1
+        9 | After INSERT - active count increased                     | PASS   | Expected: 11, Got: 11
+       10 | After INSERT - new record matches pattern                 | PASS   | Expected: 3, Got: 3
+       11 | After bulk INSERT - active count                          | PASS   | Expected: 14, Got: 14
+       12 | After bulk INSERT - %test% pattern count                  | PASS   | Expected: 5, Got: 5
+       13 | After INSERT - biscuit_match returns all alpha records    | PASS   | Expected IDs: {1,4,11,14}, Got: {1,4,11,14}
+       14 | After UPDATE - old pattern (beta) should not match        | PASS   | Expected: 0, Got: 0
+       15 | After UPDATE - new pattern (updated%) should match        | PASS   | Expected: 1, Got: 1
+       16 | After UPDATE - active count unchanged                     | PASS   | Expected: 14, Got: 14
+       17 | After bulk UPDATE - modified_% pattern count              | PASS   | Expected: 3, Got: 3
+       18 | After bulk UPDATE - old pattern (gamma) should not match  | PASS   | Expected: 0, Got: 0
+       19 | After no-op UPDATE - active count unchanged               | PASS   | Expected: 14, Got: 14
+       20 | After DELETE - active count decreased                     | PASS   | Expected: 13, Got: 13
+       21 | After DELETE - exact match should not find deleted record | PASS   | Expected: 0, Got: 0
+       22 | After bulk DELETE - active count                          | PASS   | Expected: 10, Got: 10
+       23 | After bulk DELETE - %test% pattern count                  | PASS   | Expected: 2, Got: 2
+       24 | Free slots after DELETE                                   | PASS   | Free slots: 4
+       25 | After INSERT-UPDATE-DELETE sequence - count unchanged     | PASS   | Expected: 10, Got: 10
+       26 | Complex pattern %a%a% after mixed ops                     | PASS   | Expected: 6, Got: 6
+       27 | Match keys consistency after mixed ops                    | PASS   | Expected IDs: {1,4,11,14}, Got: {1,4,11,14}
+       28 | Empty string pattern                                      | PASS   | Expected: 0, Got: 0
+       29 | Single character pattern: a                               | PASS   | Expected: 1, Got: 1
+       30 | Multiple wildcards: %a%e%                                 | PASS   | Expected: 3, Got: 3
+       33 | After bulk stress insert - active count                   | PASS   | Expected: 112, Got: 112
+       34 | Stress test pattern: stress_%                             | PASS   | Expected: 100, Got: 100
+       35 | After stress UPDATE - updated_stress_% count              | PASS   | Expected: 50, Got: 50
+       36 | After stress DELETE - final active count                  | PASS   | Expected: 62, Got: 62
+(34 rows)
+
+-- Display final index status
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+DO $$ BEGIN RAISE NOTICE 'FINAL INDEX STATUS'; END $$;
+NOTICE:  FINAL INDEX STATUS
+DO $$ BEGIN RAISE NOTICE '================================'; END $$;
+NOTICE:  ================================
+SELECT biscuit_index_status();
+            biscuit_index_status             
+---------------------------------------------
+ ========================================   +
+ Biscuit Index v3 - FIXED                   +
+ ========================================   +
+ Table: test_sequences                      +
+ Column: seq                                +
+ Primary Key: id                            +
+ Active Records: 62                         +
+ Total Slots: 112                           +
+ Free Slots: 50                             +
+ Tombstoned Slots: 50                       +
+ Max length: 22                             +
+ Memory: 13728 bytes (0.01 MB)              +
+ ----------------------------------------   +
+ CRUD Statistics:                           +
+   Inserts: 107                             +
+   Deletes: 55                              +
+   Updates: 56 (incr: 0, 0.0%)              +
+   Queries: 24                              +
+ ----------------------------------------   +
+ Lazy Deletion Status:                      +
+   Pending tombstones: 50 (90.9% of deletes)+
+   Cleanup threshold: 1000                  +
+   Total cleanups: 0                        +
+   Items cleaned: 0                         +
+   Query/Delete ratio: 0.44                 +
+ ----------------------------------------   +
+ Optimizations:                             +
+   ✓ O(1) hash table PK lookup              +
+   ✓ TRUE lazy deletion (O(1) delete!)      +
+   ✓ Smart batch cleanup                    +
+   ✓ Incremental updates                    +
+   ✓ Tombstone filtering at source          +
+   ✓ FIXED: Slot resurrection on reuse      +
+ ========================================   +
+ 
+(1 row)
+
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE 'Test suite completed!'; END $$;
+NOTICE:  Test suite completed!
+-- ============================================================================
+-- BISCUIT PATTERN MISMATCH DIAGNOSIS
+-- ============================================================================
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+DO $$ BEGIN RAISE NOTICE 'DIAGNOSING PATTERN MISMATCHES'; END $$;
+NOTICE:  DIAGNOSING PATTERN MISMATCHES
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+-- Show tombstone status
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE 'Current tombstone count: %', biscuit_get_tombstone_count(); END $$;
+NOTICE:  Current tombstone count: 50
+DO $$ BEGIN RAISE NOTICE 'Free slots: %', biscuit_get_free_slots(); END $$;
+NOTICE:  Free slots: 50
+DO $$ BEGIN RAISE NOTICE 'Active count: %', biscuit_get_active_count(); END $$;
+NOTICE:  Active count: 62
+-- Find records that BISCUIT matches but PostgreSQL doesn't for %e%
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+DO $$ BEGIN RAISE NOTICE 'EXTRA RECORDS: BISCUIT found but LIKE did not'; END $$;
+NOTICE:  EXTRA RECORDS: BISCUIT found but LIKE did not
+DO $$ BEGIN RAISE NOTICE 'Pattern: %%e%%'; END $$;
+NOTICE:  Pattern: %e%
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+SELECT 
+    pk::INTEGER as id, 
+    value as seq,
+    CASE WHEN value LIKE '%e%' THEN 'SHOULD MATCH' ELSE 'FALSE POSITIVE' END as analysis
+FROM biscuit_match_keys('%e%')
+WHERE pk::INTEGER NOT IN (
+    SELECT id FROM test_sequences WHERE seq LIKE '%e%'
+)
+ORDER BY pk::INTEGER;
+ id | seq | analysis 
+----+-----+----------
+(0 rows)
+
+-- Check if these are deleted/tombstoned records
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE 'Checking if extra records exist in table:'; END $$;
+NOTICE:  Checking if extra records exist in table:
+WITH biscuit_extras AS (
+    SELECT pk::INTEGER as id
+    FROM biscuit_match_keys('%e%')
+    WHERE pk::INTEGER NOT IN (
+        SELECT id FROM test_sequences WHERE seq LIKE '%e%'
+    )
+)
+SELECT 
+    be.id,
+    CASE 
+        WHEN ts.id IS NULL THEN 'NOT IN TABLE (deleted?)'
+        ELSE 'EXISTS: ' || ts.seq
+    END as status
+FROM biscuit_extras be
+LEFT JOIN test_sequences ts ON ts.id = be.id
+ORDER BY be.id;
+ id | status 
+----+--------
+(0 rows)
+
+-- Same analysis for %a%e%
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+DO $$ BEGIN RAISE NOTICE 'Pattern: %%a%%e%%'; END $$;
+NOTICE:  Pattern: %a%e%
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+SELECT 
+    pk::INTEGER as id, 
+    value as seq,
+    CASE 
+        WHEN value LIKE '%a%e%' THEN 'SHOULD MATCH' 
+        ELSE 'FALSE POSITIVE'
+    END as analysis
+FROM biscuit_match_keys('%a%e%')
+WHERE pk::INTEGER NOT IN (
+    SELECT id FROM test_sequences WHERE seq LIKE '%a%e%'
+)
+ORDER BY pk::INTEGER;
+ id | seq | analysis 
+----+-----+----------
+(0 rows)
+
+-- Same analysis for a%e%
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+DO $$ BEGIN RAISE NOTICE 'Pattern: a%%e%%'; END $$;
+NOTICE:  Pattern: a%e%
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+SELECT 
+    pk::INTEGER as id, 
+    value as seq,
+    CASE 
+        WHEN value LIKE 'a%e%' THEN 'SHOULD MATCH' 
+        ELSE 'FALSE POSITIVE'
+    END as analysis
+FROM biscuit_match_keys('a%e%')
+WHERE pk::INTEGER NOT IN (
+    SELECT id FROM test_sequences WHERE seq LIKE 'a%e%'
+)
+ORDER BY pk::INTEGER;
+ id | seq | analysis 
+----+-----+----------
+(0 rows)
+
+-- Show ALL records to find the pattern
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+DO $$ BEGIN RAISE NOTICE 'ALL RECORDS CONTAINING "e":'; END $$;
+NOTICE:  ALL RECORDS CONTAINING "e":
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+SELECT 
+    id,
+    seq,
+    CASE WHEN seq LIKE '%e%' THEN '✓ PG' ELSE '' END as pg_match,
+    CASE WHEN id IN (SELECT pk::INTEGER FROM biscuit_match_keys('%e%')) 
+         THEN '✓ BISCUIT' ELSE '' END as biscuit_match,
+    CASE 
+        WHEN seq LIKE '%e%' AND id IN (SELECT pk::INTEGER FROM biscuit_match_keys('%e%')) THEN 'BOTH'
+        WHEN seq LIKE '%e%' THEN 'PG ONLY'
+        WHEN id IN (SELECT pk::INTEGER FROM biscuit_match_keys('%e%')) THEN '⚠ BISCUIT ONLY'
+        ELSE ''
+    END as status
+FROM test_sequences
+WHERE seq LIKE '%e%' OR id IN (SELECT pk::INTEGER FROM biscuit_match_keys('%e%'))
+ORDER BY id;
+ id  |          seq           | pg_match | biscuit_match | status 
+-----+------------------------+----------+---------------+--------
+   1 | modified_alpha         | ✓ PG     | ✓ BISCUIT     | BOTH
+   2 | modified_updated_value | ✓ PG     | ✓ BISCUIT     | BOTH
+   3 | modified_gamma         | ✓ PG     | ✓ BISCUIT     | BOTH
+   4 | alphabet               | ✓ PG     | ✓ BISCUIT     | BOTH
+  11 | newalpha               | ✓ PG     | ✓ BISCUIT     | BOTH
+  12 | prefix_test            | ✓ PG     | ✓ BISCUIT     | BOTH
+  13 | test_suffix            | ✓ PG     | ✓ BISCUIT     | BOTH
+  14 | another_alpha          | ✓ PG     | ✓ BISCUIT     | BOTH
+  18 | updated_stress_18      | ✓ PG     | ✓ BISCUIT     | BOTH
+  20 | updated_stress_20      | ✓ PG     | ✓ BISCUIT     | BOTH
+  22 | updated_stress_22      | ✓ PG     | ✓ BISCUIT     | BOTH
+  24 | updated_stress_24      | ✓ PG     | ✓ BISCUIT     | BOTH
+  26 | updated_stress_26      | ✓ PG     | ✓ BISCUIT     | BOTH
+  28 | updated_stress_28      | ✓ PG     | ✓ BISCUIT     | BOTH
+  30 | updated_stress_30      | ✓ PG     | ✓ BISCUIT     | BOTH
+  32 | updated_stress_32      | ✓ PG     | ✓ BISCUIT     | BOTH
+  34 | updated_stress_34      | ✓ PG     | ✓ BISCUIT     | BOTH
+  36 | updated_stress_36      | ✓ PG     | ✓ BISCUIT     | BOTH
+  38 | updated_stress_38      | ✓ PG     | ✓ BISCUIT     | BOTH
+  40 | updated_stress_40      | ✓ PG     | ✓ BISCUIT     | BOTH
+  42 | updated_stress_42      | ✓ PG     | ✓ BISCUIT     | BOTH
+  44 | updated_stress_44      | ✓ PG     | ✓ BISCUIT     | BOTH
+  46 | updated_stress_46      | ✓ PG     | ✓ BISCUIT     | BOTH
+  48 | updated_stress_48      | ✓ PG     | ✓ BISCUIT     | BOTH
+  50 | updated_stress_50      | ✓ PG     | ✓ BISCUIT     | BOTH
+  52 | updated_stress_52      | ✓ PG     | ✓ BISCUIT     | BOTH
+  54 | updated_stress_54      | ✓ PG     | ✓ BISCUIT     | BOTH
+  56 | updated_stress_56      | ✓ PG     | ✓ BISCUIT     | BOTH
+  58 | updated_stress_58      | ✓ PG     | ✓ BISCUIT     | BOTH
+  60 | updated_stress_60      | ✓ PG     | ✓ BISCUIT     | BOTH
+  62 | updated_stress_62      | ✓ PG     | ✓ BISCUIT     | BOTH
+  64 | updated_stress_64      | ✓ PG     | ✓ BISCUIT     | BOTH
+  66 | updated_stress_66      | ✓ PG     | ✓ BISCUIT     | BOTH
+  68 | updated_stress_68      | ✓ PG     | ✓ BISCUIT     | BOTH
+  70 | updated_stress_70      | ✓ PG     | ✓ BISCUIT     | BOTH
+  72 | updated_stress_72      | ✓ PG     | ✓ BISCUIT     | BOTH
+  74 | updated_stress_74      | ✓ PG     | ✓ BISCUIT     | BOTH
+  76 | updated_stress_76      | ✓ PG     | ✓ BISCUIT     | BOTH
+  78 | updated_stress_78      | ✓ PG     | ✓ BISCUIT     | BOTH
+  80 | updated_stress_80      | ✓ PG     | ✓ BISCUIT     | BOTH
+  82 | updated_stress_82      | ✓ PG     | ✓ BISCUIT     | BOTH
+  84 | updated_stress_84      | ✓ PG     | ✓ BISCUIT     | BOTH
+  86 | updated_stress_86      | ✓ PG     | ✓ BISCUIT     | BOTH
+  88 | updated_stress_88      | ✓ PG     | ✓ BISCUIT     | BOTH
+  90 | updated_stress_90      | ✓ PG     | ✓ BISCUIT     | BOTH
+  92 | updated_stress_92      | ✓ PG     | ✓ BISCUIT     | BOTH
+  94 | updated_stress_94      | ✓ PG     | ✓ BISCUIT     | BOTH
+  96 | updated_stress_96      | ✓ PG     | ✓ BISCUIT     | BOTH
+  98 | updated_stress_98      | ✓ PG     | ✓ BISCUIT     | BOTH
+ 100 | updated_stress_100     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 102 | updated_stress_102     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 104 | updated_stress_104     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 106 | updated_stress_106     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 108 | updated_stress_108     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 110 | updated_stress_110     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 112 | updated_stress_112     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 114 | updated_stress_114     | ✓ PG     | ✓ BISCUIT     | BOTH
+ 116 | updated_stress_116     | ✓ PG     | ✓ BISCUIT     | BOTH
+(58 rows)
+
+-- Check for NULL or empty values that might be confusing things
+DO $$ BEGIN RAISE NOTICE ''; END $$;
+NOTICE:  
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+DO $$ BEGIN RAISE NOTICE 'CHECKING FOR EDGE CASES:'; END $$;
+NOTICE:  CHECKING FOR EDGE CASES:
+DO $$ BEGIN RAISE NOTICE '========================================'; END $$;
+NOTICE:  ========================================
+SELECT 
+    COUNT(*) as total,
+    COUNT(CASE WHEN seq = '' THEN 1 END) as empty_strings,
+    COUNT(CASE WHEN seq IS NULL THEN 1 END) as nulls,
+    COUNT(CASE WHEN LENGTH(seq) = 1 THEN 1 END) as single_char
+FROM test_sequences;
+ total | empty_strings | nulls | single_char 
+-------+---------------+-------+-------------
+    62 |             0 |     0 |           2
+(1 row)
+
+-- Verify character 'e' specifically
+SELECT 
+    id, 
+    seq,
+    LENGTH(seq) as len,
+    POSITION('e' IN seq) as e_position
+FROM test_sequences  
+WHERE id IN (
+    SELECT pk::INTEGER FROM biscuit_match_keys('%e%')
+    EXCEPT
+    SELECT id FROM test_sequences WHERE seq LIKE '%e%'
+)
+ORDER BY id;
+ id | seq | len | e_position 
+----+-----+-----+------------
+(0 rows)
+

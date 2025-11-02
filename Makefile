@@ -5,6 +5,8 @@ EXTVERSION = 1.0.0
 MODULE_big = biscuit
 OBJS = src/biscuit.o
 DATA = sql/biscuit--1.0.sql
+REGRESS = init test
+REGRESS_OPTS = --inputdir=test
 
 PGFILEDESC = "LIKE pattern matching with bitmap indexing"
 
